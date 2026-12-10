@@ -15,6 +15,7 @@ const ENGINE_FILES = [
     'app-update.js',
     'calendar-schedules.js',
     'chrome-tab-bridge.js',
+    'chrome-window-focus.js',
     'sync-queue.js',
     'sync-merge.js',
     'selective-sync.js',

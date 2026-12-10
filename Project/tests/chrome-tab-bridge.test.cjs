@@ -40,9 +40,11 @@ test('Chrome extension finds an existing tab and rejects a different URL', { tim
         }
         assert.equal(found, true);
         assert.deepEqual(focusedTitles, ['Tracker lesson test']);
+
         // Allow the extension to reconnect its long poll after returning the result.
         await new Promise(resolve => setTimeout(resolve, 300));
         assert.equal(await bridge.focusExisting(`${url}-different`), false);
+
         const portal = await browser.newPage();
         await portal.setRequestInterception(true);
         portal.on('request', request => request.respond({ status: 200, body: 'portal' }));
@@ -51,6 +53,25 @@ test('Chrome extension finds an existing tab and rejects a different URL', { tim
         assert.equal(await bridge.focusExisting('https://quranreport.vercel.app/student?_ts=2'), true);
         await portal.waitForFunction(() => location.search.includes('_ts=2'));
         assert.equal((await browser.pages()).filter(item => item.url().startsWith('https://quranreport.vercel.app/student')).length, 1);
+
+        // Google Sheets document ID reuse across ?gid=0#gid=0 and ?usp=sharing.
+        const sheet = await browser.newPage();
+        await sheet.setRequestInterception(true);
+        sheet.on('request', request => request.respond({ status: 200, contentType: 'text/html', body: '<title>Student Sheet - Google Sheets</title>' }));
+        await sheet.goto('https://docs.google.com/spreadsheets/d/abc123XYZ/edit?gid=0#gid=0');
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.equal(await bridge.focusExisting('https://docs.google.com/spreadsheets/d/abc123XYZ/edit?usp=sharing'), true);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.equal(await bridge.focusExisting('https://docs.google.com/spreadsheets/d/def456UVW/edit?usp=sharing'), false);
+
+        // Academy portal subpath reuse.
+        const academy = await browser.newPage();
+        await academy.setRequestInterception(true);
+        academy.on('request', request => request.respond({ status: 200, contentType: 'text/html', body: '<title>Aya Institute</title>' }));
+        await academy.goto('https://system.ayainstitute.com/teacher/classes');
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.equal(await bridge.focusExisting('https://system.ayainstitute.com/teacher/home'), true);
+
         const denied = await fetch(`http://127.0.0.1:${bridgePort}/next`, { method: 'POST' });
         assert.equal(denied.status, 403);
     } catch (error) {
@@ -64,5 +85,46 @@ test('Chrome extension finds an existing tab and rejects a different URL', { tim
         fs.unlinkSync(path.join(extension, 'manifest.json'));
         fs.unlinkSync(path.join(extension, 'background.js'));
         fs.rmdirSync(extension);
+    }
+});
+
+test('Chrome tab bridge dispatches across multiple waiters and invokes onFocus even with empty title', { timeout: 15000 }, async () => {
+    const focusCalls = [];
+    const bridge = createChromeTabBridge({
+        onFocus: (title, meta) => focusCalls.push({ title, meta }),
+        port: 0,
+    });
+    const bridgeServer = bridge.start();
+    await once(bridgeServer, 'listening');
+    const bridgePort = bridgeServer.address().port;
+    const headers = {
+        Origin: 'chrome-extension://fglnbaanfedkjkciegfabjnfnocbggeh',
+        'X-Tracker-Extension': '1',
+    };
+    const targetUrl = 'https://system.ayainstitute.com/teacher/home';
+
+    try {
+        const waiter1Promise = fetch(`http://127.0.0.1:${bridgePort}/next`, { method: 'POST', headers }).then(r => r.json());
+        const waiter2Promise = fetch(`http://127.0.0.1:${bridgePort}/next`, { method: 'POST', headers }).then(r => r.json());
+
+        const focusPromise = bridge.focusExisting(targetUrl);
+        const [job1, job2] = await Promise.all([waiter1Promise, waiter2Promise]);
+
+        await fetch(`http://127.0.0.1:${bridgePort}/result`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ id: job1.id, found: false, title: '' }),
+        });
+        await fetch(`http://127.0.0.1:${bridgePort}/result`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ id: job2.id, found: true, title: '', url: targetUrl }),
+        });
+
+        assert.equal(await focusPromise, true);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.deepEqual(focusCalls, [{ title: '', meta: { url: targetUrl } }]);
+    } finally {
+        bridge.stop();
     }
 });

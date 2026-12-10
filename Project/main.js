@@ -4,7 +4,6 @@ const fs = require('fs');
 const { spawn, execFile } = require('child_process');
 const { sendWahaMessage, sendWahaFile } = require('./waha-send');
 const { createChromeTabBridge } = require('./chrome-tab-bridge');
-const { focusChromeWindow } = require('./chrome-window-focus');
 const { createSyncQueue } = require('./sync-queue');
 const { sanitizeKeys } = require('./firebase-patch');
 const { firebaseHash } = require('./firebase-hash');
@@ -63,7 +62,9 @@ const getCalendarSchedules = canOpenCalendarSignIn ? withCalendarSignIn(readCale
 })) : readCalendarSchedules;
 app.once('will-quit', () => calendarSignInController.abort());
 ipcMain.handle('get-calendar-schedules', (_event, students, force, review, dayTransitionTime) => getCalendarSchedules(students, { force: force === true, review: review === true, dayTransitionTime }));
-const chromeTabBridge = createChromeTabBridge({ onFocus: focusChromeWindow });
+const chromeTabBridge = createChromeTabBridge({
+    onFocus: (title, meta) => loadLiveModule('./chrome-window-focus').focusChromeWindow(title, meta),
+});
 
 ipcMain.handle('get-shortcut-links', (_event, students) => {
     const requests = Array.isArray(students) ? students.filter(s => s && typeof s.id === 'string' && typeof s.name === 'string') : [];

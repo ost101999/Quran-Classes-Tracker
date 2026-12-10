@@ -9,6 +9,20 @@ const PORT = 39271;
 function createChromeTabBridge({ onFocus, port = PORT } = {}) {
     const waiters = new Set();
     const jobs = new Map();
+
+    function getLiveWaiters() {
+        const live = [];
+        for (const waiter of waiters) {
+            if (waiter.res.destroyed || waiter.res.writableEnded) {
+                clearTimeout(waiter.timer);
+                waiters.delete(waiter);
+            } else {
+                live.push(waiter);
+            }
+        }
+        return live;
+    }
+
     const server = http.createServer((req, res) => {
         if (req.headers.origin !== EXTENSION_ORIGIN || req.headers['x-tracker-extension'] !== '1') {
             res.writeHead(403).end();
@@ -28,11 +42,11 @@ function createChromeTabBridge({ onFocus, port = PORT } = {}) {
                     const result = JSON.parse(body);
                     const job = jobs.get(result.id);
                     if (job) {
-                        const found = result.found === true;
-                        if (found && typeof result.title === 'string' && result.title && onFocus) {
-                            Promise.resolve().then(() => onFocus(result.title)).catch(error => console.error('Could not bring Chrome to the front:', error));
-                        }
-                        job.finish(found);
+                        job.finish({
+                            found: result.found === true,
+                            title: typeof result.title === 'string' ? result.title : '',
+                            url: typeof result.url === 'string' ? result.url : '',
+                        });
                     }
                     res.writeHead(204).end();
                 } catch { res.writeHead(400).end(); }
@@ -46,7 +60,7 @@ function createChromeTabBridge({ onFocus, port = PORT } = {}) {
     function finishWaiter(waiter, job) {
         clearTimeout(waiter.timer);
         waiters.delete(waiter);
-        if (!waiter.res.destroyed) {
+        if (!waiter.res.destroyed && !waiter.res.writableEnded) {
             waiter.res.writeHead(200, { 'Content-Type': 'application/json' });
             waiter.res.end(JSON.stringify(job));
         }
@@ -54,17 +68,60 @@ function createChromeTabBridge({ onFocus, port = PORT } = {}) {
 
     async function focusExisting(url) {
         // A report may be copied while the extension is reconnecting its poll.
-        let waiter = waiters.values().next().value;
-        for (let i = 0; !waiter && i < 30; i++) {
+        let activeWaiters = getLiveWaiters();
+        for (let i = 0; activeWaiters.length === 0 && i < 30; i++) {
             await new Promise(resolve => setTimeout(resolve, 100));
-            waiter = waiters.values().next().value;
+            activeWaiters = getLiveWaiters();
         }
-        if (!waiter) return false;
+        if (activeWaiters.length === 0) return false;
+
         return new Promise(resolve => {
-            const id = randomUUID();
-            const timer = setTimeout(() => { jobs.delete(id); resolve(false); }, 8000);
-            jobs.set(id, { finish: found => { clearTimeout(timer); jobs.delete(id); resolve(found); } });
-            finishWaiter(waiter, { id, url });
+            let settled = false;
+            let remaining = activeWaiters.length;
+            const jobIds = [];
+
+            const cleanup = () => {
+                clearTimeout(timer);
+                for (const jobId of jobIds) jobs.delete(jobId);
+            };
+
+            const settle = (found) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(found);
+            };
+
+            const timer = setTimeout(() => settle(false), 5000);
+
+            for (const waiter of activeWaiters) {
+                const id = randomUUID();
+                jobIds.push(id);
+                jobs.set(id, {
+                    finish: (payload) => {
+                        jobs.delete(id);
+                        if (settled) return;
+                        const result = typeof payload === 'object' && payload !== null
+                            ? payload
+                            : { found: payload === true, title: '', url: '' };
+                        if (result.found) {
+                            settle(true);
+                            if (onFocus) {
+                                Promise.resolve()
+                                    .then(() => onFocus(result.title || '', { url: result.url || url }))
+                                    .catch(error => console.error('Could not bring Chrome to the front:', error));
+                            }
+                            return;
+                        }
+                        remaining -= 1;
+                        if (remaining <= 0) settle(false);
+                    },
+                });
+            }
+
+            activeWaiters.forEach((waiter, idx) => {
+                finishWaiter(waiter, { id: jobIds[idx], url });
+            });
         });
     }
 
@@ -72,8 +129,9 @@ function createChromeTabBridge({ onFocus, port = PORT } = {}) {
         start: () => server.listen(port, '127.0.0.1'),
         focusExisting,
         stop: () => {
-            for (const waiter of waiters) finishWaiter(waiter, null);
-            for (const job of jobs.values()) job.finish(false);
+            for (const waiter of Array.from(waiters)) finishWaiter(waiter, null);
+            for (const job of Array.from(jobs.values())) job.finish(false);
+            jobs.clear();
             server.close();
             server.closeAllConnections();
         }
