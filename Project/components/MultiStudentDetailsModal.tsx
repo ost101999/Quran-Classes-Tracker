@@ -3,7 +3,7 @@ import { resolveEffectiveReportSettings } from '../services/quranPages';
 import { copyReportTextToClipboard } from '../services/reportClipboard';
 import ReportMonthNavigation, { useReportMonth } from './ReportMonthNavigation';
 import React, { useRef, useState } from 'react';
-import { X, Calendar, Clock, Copy, Check, Wallet, FileText, AlignLeft, DollarSign, ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react';
+import { X, Calendar, Clock, ClipboardList, Check, Wallet, FileText, AlignLeft, DollarSign, ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react';
 import { Student, AttendanceRecord, AttendanceStatus, MakeupLink } from '../types';
 import { toBlob } from 'html-to-image';
 
@@ -80,9 +80,9 @@ const MultiStudentDetailsModal: React.FC<Props> = ({ students, attendance, onClo
     const [imageSelectMode, setImageSelectMode] = useState(false);
     const [paypalSelectMode, setPaypalSelectMode] = useState(false);
 
-    // Determine language based on first student's name
+    // Default copy language to English for combined reports
     const hasEnglishName = students.some(s => /[a-zA-Z]/.test(s.name));
-    const [reportLanguage, setReportLanguage] = useState<'ar' | 'en'>('ar');
+    const [reportLanguage, setReportLanguage] = useState<'ar' | 'en'>('en');
     const isEnglish = reportLanguage === 'en';
 
     // Combined student names
@@ -424,7 +424,7 @@ const MultiStudentDetailsModal: React.FC<Props> = ({ students, attendance, onClo
                                 }`}
                             title={isEnglish ? 'Copy Report' : 'نسخ التقرير'}
                         >
-                            {isCopying ? <Check size={24} strokeWidth={3} /> : <Copy size={24} strokeWidth={2.5} />}
+                            {isCopying ? <Check size={24} strokeWidth={3} /> : <ClipboardList size={24} strokeWidth={2.5} />}
                         </button>
 
                         {/* Copy Menu Dropdown */}

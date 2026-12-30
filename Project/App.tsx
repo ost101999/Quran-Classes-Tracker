@@ -2993,6 +2993,7 @@ function App() {
     isCtrl: boolean;
     x: number;
     y: number;
+    action?: 'left' | 'middle' | 'right';
   } | null>(null);
 
   const [confirmScrollToggle, setConfirmScrollToggle] = useState(0);
@@ -3016,10 +3017,10 @@ function App() {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        const { studentId, dayNum, isShift, isAlt, isCtrl } = pendingToggle;
+        const pending = pendingToggle;
         setPendingToggle(null);
-        // Execute the deferred toggle by calling with a bypass flag
-        toggleStatusConfirmed(studentId, dayNum, isShift, isAlt, isCtrl);
+        // Execute the deferred toggle (left, middle, or right click action)
+        executePendingToggle(pending);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         setPendingToggle(null);
@@ -6142,6 +6143,193 @@ function App() {
     });
   };
 
+  const executeMiddleClickStatus = (studentId: string, dayNum: number) => {
+    const student = students.find(s => s.id === studentId);
+    if (!student) return;
+    cleanupBreakLink(student.id, dayNum, month, year);
+    const key = `${student.id}_${dayNum}_${month}_${year}`;
+    const currentStatus = attendance[key];
+
+    // Save history
+    pushHistorySnapshot();
+
+    let newStat: AttendanceStatus;
+    if (currentStatus === AttendanceStatus.PRESENT) {
+      newStat = AttendanceStatus.TRANSFERRED;
+    } else if (currentStatus === AttendanceStatus.TRANSFERRED) {
+      // Find what it was before being transferred
+      const prevStatus = (() => {
+        for (let i = past.length - 1; i >= 0; i--) {
+          const prevAtt = past[i].att;
+          if (prevAtt && prevAtt[key] && prevAtt[key] !== AttendanceStatus.TRANSFERRED && prevAtt[key] !== AttendanceStatus.TRANSFERRED_ABSENT) {
+            return prevAtt[key];
+          }
+        }
+        return undefined;
+      })();
+      newStat = prevStatus || AttendanceStatus.PRESENT;
+    } else if (currentStatus === AttendanceStatus.ABSENCE_RED) {
+      newStat = AttendanceStatus.UNEXCUSED_ABSENCE;
+    } else if (currentStatus === AttendanceStatus.UNEXCUSED_ABSENCE) {
+      newStat = AttendanceStatus.ABSENT;
+    } else if (currentStatus === AttendanceStatus.PAID_ABSENCE) {
+      newStat = AttendanceStatus.TRANSFERRED_ABSENT;
+    } else if (currentStatus === AttendanceStatus.TRANSFERRED_ABSENT) {
+      // Find what it was before being transferred
+      const prevStatus = (() => {
+        for (let i = past.length - 1; i >= 0; i--) {
+          const prevAtt = past[i].att;
+          if (prevAtt && prevAtt[key] && prevAtt[key] !== AttendanceStatus.TRANSFERRED && prevAtt[key] !== AttendanceStatus.TRANSFERRED_ABSENT) {
+            return prevAtt[key];
+          }
+        }
+        return undefined;
+      })();
+      newStat = prevStatus || AttendanceStatus.PAID_ABSENCE;
+    } else {
+      newStat = AttendanceStatus.ABSENCE_RED;
+    }
+
+    // Update subscription counter if enabled
+    const studentSub = subscriptionSettings[student.id];
+    if (studentSub?.enabled) {
+      const wasVal = getStatusSessionValue(currentStatus as AttendanceStatus, student, dayNum, month, year);
+      const isVal = getStatusSessionValue(newStat, student, dayNum, month, year);
+      const diff = isVal - wasVal;
+      if (diff !== 0) {
+        setSubscriptionSettings(prev => ({
+          ...prev,
+          [student.id]: { ...prev[student.id], currentClass: Math.max(0, (prev[student.id].currentClass || 0) + diff) }
+        }));
+      }
+    }
+
+    setAttendance(prev => ({ ...prev, [key]: newStat }));
+  };
+
+  const executeRightClickStatus = (studentId: string, dayNum: number) => {
+    const student = students.find(s => s.id === studentId);
+    if (!student) return;
+    const isDoubleScheduled = getScheduledCountOnDate(student, dayNum) === 2;
+    cleanupBreakLink(student.id, dayNum, month, year);
+    const key = `${student.id}_${dayNum}_${month}_${year}`;
+    const currentStatus = attendance[key];
+
+    // Save history
+    pushHistorySnapshot();
+
+    // Toggle between PAID_ABSENCE / PAID_ABSENCE_DOUBLE and POSTPONED
+    const isDouble = currentStatus === AttendanceStatus.DOUBLE_CLASS ||
+      currentStatus === AttendanceStatus.EXTRA_DOUBLE ||
+      currentStatus === AttendanceStatus.PAID_ABSENCE_DOUBLE ||
+      (isDoubleScheduled && (currentStatus === undefined || currentStatus === null || currentStatus === AttendanceStatus.ABSENT || currentStatus === AttendanceStatus.PAID_ABSENCE));
+
+    const newStatus = currentStatus === AttendanceStatus.PAID_ABSENCE || currentStatus === AttendanceStatus.PAID_ABSENCE_DOUBLE
+      ? AttendanceStatus.POSTPONED
+      : (isDouble ? AttendanceStatus.PAID_ABSENCE_DOUBLE : AttendanceStatus.PAID_ABSENCE);
+
+    // Auto-update subscription counter when changing attendance status
+    const wasVal = getStatusSessionValue(currentStatus as AttendanceStatus, student, dayNum, month, year);
+    const isVal = getStatusSessionValue(newStatus, student, dayNum, month, year);
+    const diff = isVal - wasVal;
+    if (diff !== 0) {
+      const studentSub = subscriptionSettings[student.id];
+      if (studentSub?.enabled) {
+        setSubscriptionSettings(prev => ({
+          ...prev,
+          [student.id]: {
+            ...prev[student.id],
+            currentClass: Math.max(0, (prev[student.id].currentClass || 0) + diff)
+          }
+        }));
+      }
+    }
+
+    if (newStatus === AttendanceStatus.PAID_ABSENCE || newStatus === AttendanceStatus.PAID_ABSENCE_DOUBLE) {
+      const studentSub = subscriptionSettings[student.id];
+      let currentClassNum = null;
+
+      if (studentSub?.enabled) {
+        const cur = studentSub.currentClass;
+        const total = studentSub.totalClasses;
+        // local preview of the incremented number
+        const nextClass = (studentSub.mode === 'subscription' && total > 0 && cur >= total) ? 1 : cur + diff;
+        currentClassNum = nextClass;
+      }
+
+      // GENERATE ABSENT REPORT using Last Language
+      const date = new Date(year, month, dayNum);
+      const lang = lastReportLanguage;
+
+      let reportTitle = lang === 'ar' ? '📖 *تقرير الحصة*' : '📖 *Session Report*';
+      let dateStr = '';
+
+      if (lang === 'ar') {
+        dateStr = date.toLocaleDateString('ar-EG', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+        dateStr = toHindiDigits(dateStr);
+      } else {
+        const daysEn = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+        const monthsEn = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+        dateStr = `${daysEn[date.getDay()]} ${date.getDate()} ${monthsEn[date.getMonth()]} ${date.getFullYear()}`;
+      }
+
+      let report = `${reportTitle}\n\n${lang === 'ar' ? 'الطالب' : 'Student'}: ${student.name}\n${lang === 'ar' ? 'التاريخ' : 'Date'}: ${dateStr}\n`;
+
+      if (currentClassNum) {
+        const studentSub2 = subscriptionSettings[student.id];
+        const totalStr = studentSub2?.mode === 'subscription' && studentSub2.totalClasses > 0;
+        const isDoubleReport = newStatus === AttendanceStatus.PAID_ABSENCE_DOUBLE;
+        const classNumStr = isDoubleReport ? `${currentClassNum - 1} - ${currentClassNum}` : `${currentClassNum}`;
+        if (lang === 'ar') {
+          report += `رقم الحصة: ${toHindiDigits(classNumStr)}${totalStr ? ` من ${toHindiDigits(studentSub2.totalClasses)}` : ''}\n\n(غياب)\n`;
+        } else {
+          report += `Class No: ${classNumStr}${totalStr ? ` of ${studentSub2.totalClasses}` : ''}\n\n(Absent)\n`;
+        }
+      } else {
+        report += `${lang === 'ar' ? 'الحالة: غياب' : 'Status: Absent'}\n`;
+      }
+
+      navigator.clipboard.writeText(appendStudentDashboardLink(report, student, lang));
+      showToast(lang === 'ar' ? 'تم نسخ التقرير (غياب) 📋' : 'Absent report copied 📋');
+
+      // Auto-open link when marking absence (always, regardless of report settings)
+      const wasCounted = [
+        AttendanceStatus.PRESENT,
+        AttendanceStatus.DOUBLE_CLASS,
+        AttendanceStatus.EXTRA_DOUBLE,
+        AttendanceStatus.PAID_ABSENCE,
+        AttendanceStatus.PAID_ABSENCE_DOUBLE,
+        AttendanceStatus.EXTRA_DAY,
+        AttendanceStatus.TRANSFERRED,
+        AttendanceStatus.TRANSFERRED_ABSENT
+      ].includes(currentStatus as AttendanceStatus);
+      const offset = wasCounted ? 0 : diff;
+      checkAndOpenLink(student.id, offset);
+
+      // Clear search when taking action
+      setSearchQuery('');
+    }
+
+    setAttendance(prev => ({ ...prev, [key]: newStatus }));
+  };
+
+  const executePendingToggle = (pending: {
+    studentId: string;
+    dayNum: number;
+    isShift: boolean;
+    isAlt: boolean;
+    isCtrl: boolean;
+    action?: 'left' | 'middle' | 'right';
+  }) => {
+    if (pending.action === 'middle') {
+      executeMiddleClickStatus(pending.studentId, pending.dayNum);
+    } else if (pending.action === 'right') {
+      executeRightClickStatus(pending.studentId, pending.dayNum);
+    } else {
+      toggleStatusConfirmed(pending.studentId, pending.dayNum, pending.isShift, pending.isAlt, pending.isCtrl);
+    }
+  };
+
   // Public toggleStatus: intercepts non-today empty cell clicks for confirmation
   const toggleStatus = (studentId: string, dayNum: number, isShift: boolean = false, isAlt: boolean = false, isCtrl: boolean = false, mouseEvent?: React.MouseEvent) => {
     const student = students.find(s => s.id === studentId);
@@ -6155,7 +6343,7 @@ function App() {
         // Defer — show confirmation popup
         const x = mouseEvent?.clientX ?? window.innerWidth / 2;
         const y = mouseEvent?.clientY ?? window.innerHeight / 2;
-        setPendingToggle({ studentId, dayNum, isShift, isAlt, isCtrl, x, y });
+        setPendingToggle({ studentId, dayNum, isShift, isAlt, isCtrl, x, y, action: 'left' });
         return;
       }
     }
@@ -6415,12 +6603,23 @@ function App() {
   };
 
   const scrollToAcademy = (academy: string) => {
-    const el = document.getElementById(`academy-${academy}`);
-    if (el) {
-      const yOffset = -155; // Offset for sticky headers
-      const y = el.getBoundingClientRect().top + window.pageYOffset + yOffset;
-      window.scrollTo({ top: y, behavior: 'smooth' });
+    const scrollNow = () => {
+      const el = document.getElementById(`academy-${academy}`);
+      if (el) {
+        const yOffset = -155; // Offset for sticky headers
+        const y = el.getBoundingClientRect().top + window.pageYOffset + yOffset;
+        window.scrollTo({ top: y, behavior: 'smooth' });
+      }
+    };
+    if (activePendingDay !== null) {
+      window.clearTimeout(calendarSortTimer.current);
+      calendarSortPositions.current = null;
+      setHoldCalendarSort(false);
+      setPendingFilter(null);
+      window.requestAnimationFrame(() => window.requestAnimationFrame(scrollNow));
+      return;
     }
+    scrollNow();
   };
 
   // --- Render Helpers ---
@@ -7406,36 +7605,8 @@ function App() {
 
               {/* Quick Links for Session durations */}
               <div className="flex gap-4 bg-white/50 p-1 rounded-2xl border border-slate-100 shadow-sm ml-auto relative z-40">
-                <button
-                  onClick={() => {
-                    setActionChoiceModal({
-                      isOpen: true,
-                      title: '٣٠ دقيقة',
-                      target: '30m'
-                    });
-                  }}
-                  className={'w-10 h-10 rounded-xl flex flex-col items-center justify-center transition-all active:scale-90 font-english font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 shadow-sm border border-emerald-100/50'}
-                  title="٣٠ دقيقة (كليك للاختيار)"
-                >
-                  <span className="text-sm leading-none">30</span>
-                  <Clock size={12} strokeWidth={2.5} className="mt-0.5" />
-                </button>
-
-                <button
-                  onClick={() => {
-                    setActionChoiceModal({
-                      isOpen: true,
-                      title: '٦٠ دقيقة',
-                      target: '60m'
-                    });
-                  }}
-                  className={'w-10 h-10 rounded-xl flex flex-col items-center justify-center transition-all active:scale-90 font-english font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 shadow-sm border border-emerald-100/50'}
-                  title="٦٠ دقيقة (كليك للاختيار)"
-                >
-                  <span className="text-sm leading-none">60</span>
-                  <Clock size={12} strokeWidth={2.5} className="mt-0.5" />
-                </button>
-
+                <StudentAvailabilityLinkModal onToast={showToast} presetDuration={30} />
+                <StudentAvailabilityLinkModal onToast={showToast} presetDuration={60} />
                 <StudentAvailabilityLinkModal onToast={showToast} />
               </div>
             </div>
@@ -8262,169 +8433,44 @@ function App() {
                                     onMouseDown={(e) => {
                                       if (e.button === 1) { // Middle Click
                                         e.preventDefault();
-                                        cleanupBreakLink(student.id, dayNum, month, year);
                                         const key = `${student.id}_${dayNum}_${month}_${year}`;
                                         const currentStatus = attendance[key];
-
-                                        // Save history
-                                        pushHistorySnapshot();
-
-                                        let newStat: AttendanceStatus;
-                                        if (currentStatus === AttendanceStatus.PRESENT) {
-                                          newStat = AttendanceStatus.TRANSFERRED;
-                                        } else if (currentStatus === AttendanceStatus.TRANSFERRED) {
-                                          // Find what it was before being transferred
-                                          const prevStatus = (() => {
-                                            for (let i = past.length - 1; i >= 0; i--) {
-                                              const prevAtt = past[i].att;
-                                              if (prevAtt && prevAtt[key] && prevAtt[key] !== AttendanceStatus.TRANSFERRED && prevAtt[key] !== AttendanceStatus.TRANSFERRED_ABSENT) {
-                                                return prevAtt[key];
-                                              }
-                                            }
-                                            return undefined;
-                                          })();
-                                          newStat = prevStatus || AttendanceStatus.PRESENT;
-                                        } else if (currentStatus === AttendanceStatus.ABSENCE_RED) {
-                                          newStat = AttendanceStatus.UNEXCUSED_ABSENCE;
-                                        } else if (currentStatus === AttendanceStatus.UNEXCUSED_ABSENCE) {
-                                          newStat = AttendanceStatus.ABSENT;
-                                        } else if (currentStatus === AttendanceStatus.PAID_ABSENCE) {
-                                          newStat = AttendanceStatus.TRANSFERRED_ABSENT;
-                                        } else if (currentStatus === AttendanceStatus.TRANSFERRED_ABSENT) {
-                                          // Find what it was before being transferred
-                                          const prevStatus = (() => {
-                                            for (let i = past.length - 1; i >= 0; i--) {
-                                              const prevAtt = past[i].att;
-                                              if (prevAtt && prevAtt[key] && prevAtt[key] !== AttendanceStatus.TRANSFERRED && prevAtt[key] !== AttendanceStatus.TRANSFERRED_ABSENT) {
-                                                return prevAtt[key];
-                                              }
-                                            }
-                                            return undefined;
-                                          })();
-                                          newStat = prevStatus || AttendanceStatus.PAID_ABSENCE;
-                                        } else {
-                                          newStat = AttendanceStatus.ABSENCE_RED;
+                                        const isScheduled = isScheduledOnDate(student, dayNum);
+                                        if (confirmNonTodayAttendance && (!isTodayColumn(dayNum) || !isScheduled) && !currentStatus) {
+                                          setPendingToggle({
+                                            studentId: student.id,
+                                            dayNum,
+                                            isShift: false,
+                                            isAlt: false,
+                                            isCtrl: false,
+                                            x: e.clientX,
+                                            y: e.clientY,
+                                            action: 'middle',
+                                          });
+                                          return;
                                         }
-
-                                        // Update subscription counter if enabled
-                                        const studentSub = subscriptionSettings[student.id];
-                                        if (studentSub?.enabled) {
-                                          const wasVal = getStatusSessionValue(currentStatus as AttendanceStatus, student, dayNum, month, year);
-                                          const isVal = getStatusSessionValue(newStat, student, dayNum, month, year);
-                                          const diff = isVal - wasVal;
-                                          if (diff !== 0) {
-                                            setSubscriptionSettings(prev => ({
-                                              ...prev,
-                                              [student.id]: { ...prev[student.id], currentClass: Math.max(0, (prev[student.id].currentClass || 0) + diff) }
-                                            }));
-                                          }
-                                        }
-
-                                        setAttendance(prev => ({ ...prev, [key]: newStat }));
+                                        executeMiddleClickStatus(student.id, dayNum);
                                       }
                                     }}
                                     onContextMenu={(e) => {
                                       e.preventDefault();
-                                      cleanupBreakLink(student.id, dayNum, month, year);
                                       const key = `${student.id}_${dayNum}_${month}_${year}`;
                                       const currentStatus = attendance[key];
-
-                                      // Save history
-                                      pushHistorySnapshot();
-
-                                      // Toggle between PAID_ABSENCE / PAID_ABSENCE_DOUBLE and POSTPONED
-                                      const isDouble = currentStatus === AttendanceStatus.DOUBLE_CLASS ||
-                                        currentStatus === AttendanceStatus.EXTRA_DOUBLE ||
-                                        currentStatus === AttendanceStatus.PAID_ABSENCE_DOUBLE ||
-                                        (isDoubleScheduled && (currentStatus === undefined || currentStatus === null || currentStatus === AttendanceStatus.ABSENT || currentStatus === AttendanceStatus.PAID_ABSENCE));
-
-                                      const newStatus = currentStatus === AttendanceStatus.PAID_ABSENCE || currentStatus === AttendanceStatus.PAID_ABSENCE_DOUBLE
-                                        ? AttendanceStatus.POSTPONED
-                                        : (isDouble ? AttendanceStatus.PAID_ABSENCE_DOUBLE : AttendanceStatus.PAID_ABSENCE);
-
-                                      // Auto-update subscription counter when changing attendance status
-                                      const wasVal = getStatusSessionValue(currentStatus as AttendanceStatus, student, dayNum, month, year);
-                                      const isVal = getStatusSessionValue(newStatus, student, dayNum, month, year);
-                                      const diff = isVal - wasVal;
-                                      if (diff !== 0) {
-                                        const studentSub = subscriptionSettings[student.id];
-                                        if (studentSub?.enabled) {
-                                          setSubscriptionSettings(prev => ({
-                                            ...prev,
-                                            [student.id]: {
-                                              ...prev[student.id],
-                                              currentClass: Math.max(0, (prev[student.id].currentClass || 0) + diff)
-                                            }
-                                          }));
-                                        }
+                                      const isScheduled = isScheduledOnDate(student, dayNum);
+                                      if (confirmNonTodayAttendance && (!isTodayColumn(dayNum) || !isScheduled) && !currentStatus) {
+                                        setPendingToggle({
+                                          studentId: student.id,
+                                          dayNum,
+                                          isShift: false,
+                                          isAlt: false,
+                                          isCtrl: false,
+                                          x: e.clientX,
+                                          y: e.clientY,
+                                          action: 'right',
+                                        });
+                                        return;
                                       }
-
-                                      if (newStatus === AttendanceStatus.PAID_ABSENCE || newStatus === AttendanceStatus.PAID_ABSENCE_DOUBLE) {
-                                        const studentSub = subscriptionSettings[student.id];
-                                        let currentClassNum = null;
-
-                                        if (studentSub?.enabled) {
-                                          const cur = studentSub.currentClass;
-                                          const total = studentSub.totalClasses;
-                                          // local preview of the incremented number
-                                          const nextClass = (studentSub.mode === 'subscription' && total > 0 && cur >= total) ? 1 : cur + diff;
-                                          currentClassNum = nextClass;
-                                        }
-
-                                        // GENERATE ABSENT REPORT using Last Language
-                                        const date = new Date(year, month, dayNum);
-                                        const lang = lastReportLanguage;
-
-                                        let reportTitle = lang === 'ar' ? '📖 *تقرير الحصة*' : '📖 *Session Report*';
-                                        let dateStr = '';
-
-                                        if (lang === 'ar') {
-                                          dateStr = date.toLocaleDateString('ar-EG', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-                                          dateStr = toHindiDigits(dateStr);
-                                        } else {
-                                          const daysEn = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-                                          const monthsEn = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-                                          dateStr = `${daysEn[date.getDay()]} ${date.getDate()} ${monthsEn[date.getMonth()]} ${date.getFullYear()}`;
-                                        }
-
-                                        let report = `${reportTitle}\n\n${lang === 'ar' ? 'الطالب' : 'Student'}: ${student.name}\n${lang === 'ar' ? 'التاريخ' : 'Date'}: ${dateStr}\n`;
-
-                                        if (currentClassNum) {
-                                          const studentSub2 = subscriptionSettings[student.id];
-                                          const totalStr = studentSub2?.mode === 'subscription' && studentSub2.totalClasses > 0;
-                                          const isDoubleReport = newStatus === AttendanceStatus.PAID_ABSENCE_DOUBLE;
-                                          const classNumStr = isDoubleReport ? `${currentClassNum - 1} - ${currentClassNum}` : `${currentClassNum}`;
-                                          if (lang === 'ar') {
-                                            report += `رقم الحصة: ${toHindiDigits(classNumStr)}${totalStr ? ` من ${toHindiDigits(studentSub2.totalClasses)}` : ''}\n\n(غياب)\n`;
-                                          } else {
-                                            report += `Class No: ${classNumStr}${totalStr ? ` of ${studentSub2.totalClasses}` : ''}\n\n(Absent)\n`;
-                                          }
-                                        } else {
-                                          report += `${lang === 'ar' ? 'الحالة: غياب' : 'Status: Absent'}\n`;
-                                        }
-
-                                        navigator.clipboard.writeText(appendStudentDashboardLink(report, student, lang));
-                                        showToast(lang === 'ar' ? 'تم نسخ التقرير (غياب) 📋' : 'Absent report copied 📋');
-
-                                        // Auto-open link when marking absence (always, regardless of report settings)
-                                        const wasCounted = [
-                                          AttendanceStatus.PRESENT,
-                                          AttendanceStatus.DOUBLE_CLASS,
-                                          AttendanceStatus.EXTRA_DOUBLE,
-                                          AttendanceStatus.PAID_ABSENCE,
-                                          AttendanceStatus.PAID_ABSENCE_DOUBLE,
-                                          AttendanceStatus.EXTRA_DAY,
-                                          AttendanceStatus.TRANSFERRED,
-                                          AttendanceStatus.TRANSFERRED_ABSENT
-                                        ].includes(currentStatus as AttendanceStatus);
-                                        const offset = wasCounted ? 0 : diff;
-                                        checkAndOpenLink(student.id, offset);
-
-                                        // Clear search when taking action
-                                        setSearchQuery('');
-                                      }
-
-                                      setAttendance(prev => ({ ...prev, [key]: newStatus }));
+                                      executeRightClickStatus(student.id, dayNum);
                                     }}
                                     className={`select-none ${isDoubleScheduled ? 'relative' : ''} transition-all duration-[400ms] ease-out
                                       ${(isWknd || isAcademyHoliday) ? 'bg-[#81ffea]/20' : ''}
@@ -18950,9 +18996,9 @@ function App() {
               <p className="text-lg font-arabic text-gray-700 whitespace-nowrap" dir="rtl">هل أنت متأكد؟</p>
               <button
                 onClick={() => {
-                  const { studentId, dayNum, isShift, isAlt, isCtrl } = pendingToggle;
+                  const pending = pendingToggle;
                   setPendingToggle(null);
-                  toggleStatusConfirmed(studentId, dayNum, isShift, isAlt, isCtrl);
+                  executePendingToggle(pending);
                 }}
                 className="w-8 h-8 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white flex items-center justify-center transition-colors shadow-sm active:scale-90"
               >

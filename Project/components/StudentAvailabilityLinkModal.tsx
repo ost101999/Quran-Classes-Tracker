@@ -11,6 +11,7 @@ interface StoredConfig {
 
 interface Props {
   onToast: (msg: string) => void;
+  presetDuration?: 30 | 60;
 }
 
 interface SpringState {
@@ -187,7 +188,7 @@ const AnchoredIconFan: React.FC<{ cards: FanIconCard[]; deckKey: string }> = ({ 
   );
 };
 
-const StudentAvailabilityLinkModal: React.FC<Props> = ({ onToast }) => {
+const StudentAvailabilityLinkModal: React.FC<Props> = ({ onToast, presetDuration }) => {
   const [config, setConfig] = useState<StoredConfig>(() => loadConfig());
   const [step, setStep] = useState<'closed' | 'mode' | 'duration' | 'custom' | 'copied' | 'settings'>('closed');
   const [mode, setMode] = useState<'fixed' | 'all' | null>(null);
@@ -317,6 +318,10 @@ const StudentAvailabilityLinkModal: React.FC<Props> = ({ onToast }) => {
       style: CALM_STYLES.fixed,
       icon: <CalendarDays size={25} strokeWidth={2} />,
       onClick: () => {
+        if (presetDuration) {
+          void copyAndFinish('fixed', presetDuration);
+          return;
+        }
         setMode('fixed');
         setStep('duration');
       },
@@ -328,6 +333,10 @@ const StudentAvailabilityLinkModal: React.FC<Props> = ({ onToast }) => {
       style: CALM_STYLES.reschedule,
       icon: <RefreshCw size={24} strokeWidth={2} />,
       onClick: () => {
+        if (presetDuration) {
+          void copyAndFinish('all', presetDuration);
+          return;
+        }
         setMode('all');
         setStep('duration');
       },
@@ -374,21 +383,46 @@ const StudentAvailabilityLinkModal: React.FC<Props> = ({ onToast }) => {
         type="button"
         onClick={openMenu}
         onContextMenu={openSettings}
-        className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all duration-200 active:scale-90 shadow-sm border ${
+        className={`w-10 h-10 rounded-xl flex ${presetDuration ? 'flex-col font-english font-bold' : ''} items-center justify-center transition-all duration-200 active:scale-90 shadow-sm border ${
           isCopied
             ? 'bg-emerald-500 text-white border-emerald-500 scale-105'
             : step !== 'closed'
             ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
             : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border-emerald-100/50'
         }`}
-        title="رابط المواعيد المتاحة (كليك للاختيار · كليك يمين للإعدادات)"
+        title={
+          presetDuration
+            ? `${presetDuration} دقيقة (كليك للاختيار · كليك يمين للإعدادات)`
+            : 'رابط المواعيد المتاحة (كليك للاختيار · كليك يمين للإعدادات)'
+        }
       >
-        {isCopied ? <Check size={19} strokeWidth={2.8} /> : <Clock size={19} strokeWidth={2.2} />}
+        {isCopied ? (
+          <Check size={19} strokeWidth={2.8} />
+        ) : presetDuration ? (
+          <>
+            <span className="text-sm leading-none">{presetDuration}</span>
+            <Clock size={12} strokeWidth={2.5} className="mt-0.5" />
+          </>
+        ) : (
+          <Clock size={19} strokeWidth={2.2} />
+        )}
       </button>
 
       {step !== 'closed' && (
-        <div className="absolute top-full left-1/2 -translate-x-1/2 mt-3 z-[120] flex flex-col items-center">
-          {step === 'mode' && <AnchoredIconFan deckKey="mode" cards={modeCards} />}
+        <div
+          className="absolute top-full left-1/2 mt-3 z-[120] flex flex-col items-center"
+          style={{
+            transform:
+              presetDuration === 30
+                ? 'translateX(calc(-50% - 48px))'
+                : presetDuration === 60
+                ? 'translateX(calc(-50% - 16px))'
+                : 'translateX(-50%)',
+          }}
+        >
+          {step === 'mode' && (
+            <AnchoredIconFan deckKey={presetDuration ? `mode-${presetDuration}` : 'mode'} cards={modeCards} />
+          )}
 
           {step === 'duration' && <AnchoredIconFan deckKey={`dur-${mode}`} cards={durationCards} />}
 
