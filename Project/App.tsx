@@ -6819,9 +6819,12 @@ function App() {
     if (!searchQuery.trim()) return true;
     return normalizeForSearch(name).includes(normalizeForSearch(searchQuery));
   };
-  const firstCompletedAcademy = activePendingDay === null ? undefined : sortedAcademies.find(academy =>
+  const isSearchActive = isSearchOpen || searchQuery.trim() !== '';
+  const effectivePendingDay = isSearchActive ? null : activePendingDay;
+  const isTableCalendarSorted = effectivePendingDay !== null && pendingCalendarSort && !holdCalendarSort;
+  const firstCompletedAcademy = effectivePendingDay === null ? undefined : sortedAcademies.find(academy =>
     (groupedStudents[academy] || []).some(student =>
-      isCompletedClass(student, activePendingDay) && searchMatches(student.name)));
+      isCompletedClass(student, effectivePendingDay) && searchMatches(student.name)));
 
   return (
     <div className="min-h-screen pb-20">
@@ -7580,7 +7583,7 @@ function App() {
                         id={isToday ? 'today-column' : undefined}
                         className={`p-3 min-w-[70px] antialiased relative select-none transition-opacity duration-[400ms] ease-out`}
                         style={{
-                          opacity: activePendingDay !== null && activePendingDay !== dayNum ? 0.35 : 1,
+                          opacity: effectivePendingDay !== null && effectivePendingDay !== dayNum ? 0.35 : 1,
                           backgroundColor: isToday ? 'rgba(255, 224, 93, 0.4)' : isWknd ? 'rgba(129, 255, 234, 0.1)' : 'transparent'
                         }}
                       >
@@ -7632,15 +7635,15 @@ function App() {
                   </tr>
                 )}
 
-                {noPendingClasses && showNoPendingClasses && (
+                {effectivePendingDay !== null && noPendingClasses && showNoPendingClasses && (
                   <tr className="empty-pending-entering"><td colSpan={daysInMonth + 1} className="py-12 text-center font-arabic text-xl text-gray-500">لا توجد حصص متبقية لهذا اليوم.</td></tr>
                 )}
 
                 {([
-                  ...(isCalendarSortedPending && calendarSortedPending
+                  ...(isTableCalendarSorted && calendarSortedPending
                     ? [{ academy: '__calendar__', section: 'pending' as const, flatStudents: calendarSortedPending.sortedStudents }]
                     : sortedAcademies.map(academy => ({ academy, section: 'pending' as const, flatStudents: null as Student[] | null }))),
-                  ...(activePendingDay === null ? [] : isCalendarSortedPending && calendarSortedPending
+                  ...(effectivePendingDay === null ? [] : isTableCalendarSorted && calendarSortedPending
                     ? [{ academy: '__calendar__', section: 'completed' as const, flatStudents: [...calendarSortedPending.sortedStudents].sort((a, b) => {
                         const aTime = calendarSortedPending.slotsByStudentId[a.id]?.timestamp;
                         const bTime = calendarSortedPending.slotsByStudentId[b.id]?.timestamp;
@@ -7656,11 +7659,11 @@ function App() {
                   });
                   const allHiddenBySearch = academyStudents.every(s =>
                     (searchQuery.trim() !== '' && !searchMatches(s.name)) ||
-                    (section === 'pending' && activePendingDay !== null && !isPendingClass(s, activePendingDay))) &&
-                    (searchQuery.trim() !== '' || (section === 'pending' && activePendingDay !== null));
+                    (section === 'pending' && effectivePendingDay !== null && !isPendingClass(s, effectivePendingDay))) &&
+                    (searchQuery.trim() !== '' || (section === 'pending' && effectivePendingDay !== null));
                   return (
                     <React.Fragment key={`${section}:${academy}`}>
-                      {section === 'completed' && (isFlatCalendarSection ? academyStudents.some(student => activePendingDay !== null && isCompletedClass(student, activePendingDay) && searchMatches(student.name)) : academy === firstCompletedAcademy) && (
+                      {section === 'completed' && (isFlatCalendarSection ? academyStudents.some(student => effectivePendingDay !== null && isCompletedClass(student, effectivePendingDay) && searchMatches(student.name)) : academy === firstCompletedAcademy) && (
                         <tr>
                           <td colSpan={daysInMonth + 1} className="px-8 pt-7 pb-3">
                             <button type="button" aria-expanded={completedClassesOpen} onClick={() => setCompletedClassesOpen(open => !open)} className="flex w-full items-center gap-3 text-sm text-gray-400 font-arabic hover:text-gray-600 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 rounded-lg">
@@ -7682,7 +7685,7 @@ function App() {
                           </td>
                         </FilteredRow>
                       ) : (
-                      <FilteredRow id={section === 'completed' ? undefined : `academy-${academy}`} animateOnMount={section === 'completed' || (activePendingDay === null && pendingCalendarSort && animatingPendingFilter)} filtered={allHiddenBySearch || (section === 'completed' && !completedClassesOpen)} className={`scroll-mt-40 group ${section === 'completed' ? 'completed-review-row opacity-50' : ''}`}>
+                      <FilteredRow id={section === 'completed' ? undefined : `academy-${academy}`} animateOnMount={section === 'completed' || (effectivePendingDay === null && pendingCalendarSort && animatingPendingFilter)} filtered={allHiddenBySearch || (section === 'completed' && !completedClassesOpen)} className={`scroll-mt-40 group ${section === 'completed' ? 'completed-review-row opacity-50' : ''}`}>
                         <td
                           colSpan={daysInMonth + 1}
                           className="bg-gray-50/80 p-4 text-center select-none"
@@ -7794,13 +7797,13 @@ function App() {
                           }
                         }
 
-                        const isSearchHidden = (searchQuery.trim() !== '' && !searchMatches(student.name)) || (section === 'completed' && (!completedClassesOpen || activePendingDay === null || !isCompletedClass(student, activePendingDay))) || (section === 'pending' && activePendingDay !== null && !isPendingClass(student, activePendingDay));
+                        const isSearchHidden = (searchQuery.trim() !== '' && !searchMatches(student.name)) || (section === 'completed' && (!completedClassesOpen || effectivePendingDay === null || !isCompletedClass(student, effectivePendingDay))) || (section === 'pending' && effectivePendingDay !== null && !isPendingClass(student, effectivePendingDay));
                         return (
                           <FilteredRow
                             key={student.id}
                             filtered={isSearchHidden}
-                            animateOnMount={section === 'completed' || (activePendingDay === null && pendingCalendarSort && animatingPendingFilter)}
-                            data-student-id={section === 'pending' && activePendingDay !== null && !isPendingClass(student, activePendingDay) ? undefined : student.id}
+                            animateOnMount={section === 'completed' || (effectivePendingDay === null && pendingCalendarSort && animatingPendingFilter)}
+                            data-student-id={section === 'pending' && effectivePendingDay !== null && !isPendingClass(student, effectivePendingDay) ? undefined : student.id}
                             data-pending-sort-student={section === 'pending' ? student.id : undefined}
                             draggable={!isFlatCalendarSection}
                             onDragStart={(e) => handleStudentDragStart(e, student.id)}
@@ -7811,7 +7814,7 @@ function App() {
                             hover:bg-blue-100 rounded-2xl group relative cursor-move row-hover-tr
                             ${section === 'completed' ? 'completed-review-row opacity-50' : ''}
                             ${draggedStudentId === student.id ? 'opacity-20 grayscale scale-[0.98] blur-[1px]' : ''}
-                            ${activePendingDay !== null ? '' : (student.hasTopSeparator && (student.hasBottomSeparator || student.hasSeparator))
+                            ${effectivePendingDay !== null ? '' : (student.hasTopSeparator && (student.hasBottomSeparator || student.hasSeparator))
                                 ? 'shadow-[0_10px_15px_-8px_rgba(0,0,0,0.1),0_-10px_15px_-8px_rgba(0,0,0,0.1)]'
                                 : student.hasTopSeparator
                                   ? 'shadow-[0_-10px_15px_-8px_rgba(0,0,0,0.1)]'
@@ -8058,7 +8061,7 @@ function App() {
                                 return (
                                   <td
                                     key={dayNum}
-                                    id={section === 'pending' && activePendingDay !== null && !isPendingClass(student, activePendingDay) ? undefined : `cell-${student.id}-${dayNum}`}
+                                    id={section === 'pending' && effectivePendingDay !== null && !isPendingClass(student, effectivePendingDay) ? undefined : `cell-${student.id}-${dayNum}`}
                                     onClick={(e) => {
                                       if (longPressTriggeredRef.current) {
                                         longPressTriggeredRef.current = false;
@@ -8097,7 +8100,7 @@ function App() {
                                         const currentStatus = attendance[key];
 
                                         if (isEditReportShortcutPressed) {
-                                          const isEligibleStatus = currentStatus === AttendanceStatus.PRESENT || currentStatus === AttendanceStatus.DOUBLE_CLASS;
+                                          const isEligibleStatus = currentStatus === AttendanceStatus.PRESENT || currentStatus === AttendanceStatus.DOUBLE_CLASS || currentStatus === AttendanceStatus.TRANSFERRED;
                                           if (isEligibleStatus) {
                                             const reportKey = `${student.id}_${dayNum}_${month}_${year}`;
                                             const savedReport = savedReports[reportKey];
@@ -8431,7 +8434,7 @@ function App() {
                                       group/cell
                                       ${hasActiveLinks ? 'relative' : ''}
                                   `}
-                                    style={{ opacity: activePendingDay !== null && activePendingDay !== dayNum ? 0.3 : 1 }}
+                                    style={{ opacity: effectivePendingDay !== null && effectivePendingDay !== dayNum ? 0.3 : 1 }}
                                   >
                                     {/* Connecting Line - Curved Approach - MultiLine with Stable Lanes */}
                                     {showMakeupLines && activeLinks.map((link) => {
@@ -8478,7 +8481,7 @@ function App() {
                                     <div className={`
                                 w-8 h-8 mx-auto rounded-full flex items-center justify-center text-lg transition-all relative z-10 js-cell-circle
                                 ${visualStatus === AttendanceStatus.PRESENT ? (isEditReportShortcutPressed ? 'bg-emerald-400 scale-100 shadow-md shadow-emerald-200 group-hover/cell:!bg-red-500 group-hover/cell:!shadow-red-200' : 'bg-emerald-400 scale-100 shadow-md shadow-emerald-200') + ' text-white font-english' : ''}
-                                ${(visualStatus === AttendanceStatus.TRANSFERRED) ? 'bg-emerald-400 text-white shadow-md shadow-emerald-200 scale-100 font-english' : ''}
+                                ${(visualStatus === AttendanceStatus.TRANSFERRED) ? (isEditReportShortcutPressed ? 'bg-emerald-400 scale-100 shadow-md shadow-emerald-200 group-hover/cell:!bg-red-500 group-hover/cell:!shadow-red-200' : 'bg-emerald-400 scale-100 shadow-md shadow-emerald-200') + ' text-white font-english' : ''}
                                 ${(visualStatus === AttendanceStatus.TRANSFERRED_ABSENT) ? 'bg-gray-400 text-white shadow-md shadow-gray-200 scale-100 font-english' : ''}
                                 ${visualStatus === AttendanceStatus.DOUBLE_CLASS ? (isEditReportShortcutPressed ? 'bg-emerald-400 scale-100 shadow-md shadow-emerald-200 group-hover/cell:!bg-red-500 group-hover/cell:!shadow-red-200' : 'bg-emerald-400 scale-100 shadow-md shadow-emerald-200') + ' text-white font-tajawal font-bold' : ''}
                                 ${(visualStatus === AttendanceStatus.PAID_ABSENCE || visualStatus === AttendanceStatus.PAID_ABSENCE_DOUBLE) ? 'bg-gray-400 text-white font-english' : ''}
@@ -9624,7 +9627,7 @@ function App() {
         daysInMonth={daysInMonth}
         dayOff={dayOff}
         today={today}
-        activePendingDay={activePendingDay}
+        activePendingDay={effectivePendingDay}
         toHindiDigits={toHindiDigits}
         getDayOfWeek={getDayOfWeek}
         getRemainingClasses={getRemainingClasses}
