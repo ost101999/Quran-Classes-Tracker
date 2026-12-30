@@ -1,16 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Calendar, RefreshCw, ArrowLeftRight, Trash2 } from 'lucide-react';
+import { X, Calendar, RefreshCw, ArrowLeftRight, Trash2, CheckCheck } from 'lucide-react';
 import type { Student, CalendarProposal } from '../types';
-import { getRecentApologyClasses, prepareCalendarAction, visibleCalendarProposals, type CalendarAction, type ActionOptions, type CalendarActionPreview, type ReviewData } from '../services/calendarReview';
+import { commitCalendarAction, getRecentApologyClasses, prepareCalendarAction, visibleCalendarProposals, type CalendarAction, type ActionOptions, type CalendarActionPreview, type ReviewData } from '../services/calendarReview';
 import { cairoDate } from '../services/studentSchedule';
 
 const days = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const toArabicDigits = (value: number) => String(value).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
 const dayNames = (values: number[]) => [...values].sort((a, b) => (a + 1) % 7 - (b + 1) % 7).map(day => days[day]).join('، ');
 const dateLabel = (value: string) => new Intl.DateTimeFormat('ar-EG', { timeZone: 'Africa/Cairo', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
 const effectiveDayLabel = (value: string, dayTransitionTime?: string) => new Intl.DateTimeFormat('ar-EG', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(`${cairoDate(value, dayTransitionTime)}T12:00:00Z`));
 const isoDayLabel = (date: string) => new Intl.DateTimeFormat('ar-EG', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(`${date}T12:00:00Z`));
 
-const ProposalCard: React.FC<{ student: Student; proposal: CalendarProposal; data: ReviewData; disabled: boolean; onConfirm: (studentId: string, preview: CalendarActionPreview, replace: boolean) => void }> = ({ student, proposal, data, disabled, onConfirm }) => {
+type SelectedProposalAction = { action: CalendarAction | ''; options: ActionOptions };
+
+const ProposalCard: React.FC<{
+  student: Student;
+  proposal: CalendarProposal;
+  data: ReviewData;
+  disabled: boolean;
+  onConfirm: (studentId: string, preview: CalendarActionPreview, replace: boolean) => void;
+  onSelectionChange: (key: string, selection: SelectedProposalAction | null) => void;
+}> = ({ student, proposal, data, disabled, onConfirm, onSelectionChange }) => {
+  const entryKey = `${student.id}:${proposal.id}`;
   const targetDate = proposal.event ? cairoDate(proposal.event.start, data.dayTransitionTime) : '';
   const recentApologies = proposal.kind === 'scheduled' && targetDate ? getRecentApologyClasses(student, data, targetDate, 3) : [];
   const hasPreviousApology = proposal.reason === 'green' && recentApologies.some(item => item.date < targetDate);
@@ -44,6 +55,10 @@ const ProposalCard: React.FC<{ student: Student; proposal: CalendarProposal; dat
 
   const missing = proposal.event && student.calendarReview?.observed?.[proposal.event.id]?.present === false;
   const options: ActionOptions = { sourceDate, effectiveFrom, doubleTarget };
+  useEffect(() => {
+    onSelectionChange(entryKey, { action, options });
+    return () => onSelectionChange(entryKey, null);
+  }, [entryKey, action, sourceDate, effectiveFrom, doubleTarget, onSelectionChange]);
   const resetPreview = () => { setPreview(null); setReplace(false); setError(''); };
   const prepare = () => {
     if (!action) return;
@@ -73,10 +88,9 @@ const ProposalCard: React.FC<{ student: Student; proposal: CalendarProposal; dat
           ? <ArrowLeftRight aria-hidden="true" size={20} className="shrink-0 mt-2 text-blue-600" />
           : <span aria-hidden="true" className={`shrink-0 w-5 h-5 mt-2 rounded-full ${proposal.kind === 'red' ? 'bg-red-500' : 'border-2 border-blue-400'}`} />}
     </div>
-    {proposal.event && <div className="bg-gray-50 rounded-xl p-3 text-sm text-gray-700">
+    {proposal.event && <div className="bg-gray-50 rounded-xl p-3.5 text-base text-gray-800 space-y-1">
       {proposal.from && <p>من: {dateLabel(proposal.from)}{cairoDate(proposal.from, data.dayTransitionTime) !== cairoDate(proposal.from) ? ` (يُحسب يوم ${effectiveDayLabel(proposal.from, data.dayTransitionTime)})` : ''}</p>}
       <p>{proposal.from ? 'إلى: ' : 'الموعد: '}{dateLabel(proposal.event.start)}{cairoDate(proposal.event.start, data.dayTransitionTime) !== cairoDate(proposal.event.start) ? ` (يُحسب يوم ${effectiveDayLabel(proposal.event.start, data.dayTransitionTime)})` : ''}</p>
-      <p className="text-xs text-gray-500 mt-1">التاريخ والوقت أعلاه بتوقيت القاهرة لتحديد خانة الحضور{data.dayTransitionTime && data.dayTransitionTime !== '00:00' ? ` (بداية اليوم: ${data.dayTransitionTime})` : ''}.</p>
     </div>}
     {proposal.kind === 'weekly' && <div className="bg-blue-50 rounded-xl p-3 text-sm text-blue-900"><p>الأيام الحالية في التطبيق: {dayNames(student.days || []) || 'غير محددة'}</p><p>أيام جوجل كاليندر: {dayNames(proposal.days || []) || 'لا توجد مواعيد مستقبلية (محذوف)'}</p></div>}
     {missing && <p className="text-sm text-amber-700">هذا الحدث رُصد سابقًا ولم يظهر في آخر قراءة؛ قد يكون أُرشف أو حُذف. تحقق من الحصة قبل الموافقة.</p>}
@@ -119,7 +133,13 @@ const ProposalCard: React.FC<{ student: Student; proposal: CalendarProposal; dat
 
 export default function CalendarReviewModal({ data, error, loading, disabled, onRefresh, onClose, onConfirm }: { data: ReviewData; error: string; loading: boolean; disabled: boolean; onRefresh: () => void; onClose: () => void; onConfirm: (studentId: string, preview: CalendarActionPreview, replace: boolean) => void }) {
   const [search, setSearch] = useState('');
+  const [bulkStatus, setBulkStatus] = useState('');
   const closeRef = useRef<HTMLButtonElement>(null);
+  const selectionsRef = useRef<Map<string, SelectedProposalAction>>(new Map());
+  const handleSelectionChange = React.useCallback((key: string, selection: SelectedProposalAction | null) => {
+    if (selection) selectionsRef.current.set(key, selection);
+    else selectionsRef.current.delete(key);
+  }, []);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
@@ -128,19 +148,69 @@ export default function CalendarReviewModal({ data, error, loading, disabled, on
   const entries = data.students.flatMap(student => visibleCalendarProposals(student, data.attendance, data.dayTransitionTime).map(proposal => ({ student, proposal })))
     .sort((a, b) => (Date.parse(b.proposal.detectedAt) || 0) - (Date.parse(a.proposal.detectedAt) || 0));
   const visible = entries.filter(({ student }) => student.name.toLowerCase().includes(search.toLowerCase()));
+  const handleConfirmAll = () => {
+    if (disabled || loading || !visible.length) return;
+    let batchData: ReviewData = data;
+    let confirmedCount = 0;
+    let skippedCount = 0;
+    for (const { student, proposal } of visible) {
+      const key = `${student.id}:${proposal.id}`;
+      const selected = selectionsRef.current.get(key);
+      if (!selected || !selected.action) {
+        skippedCount++;
+        continue;
+      }
+      try {
+        const nextPreview = prepareCalendarAction(batchData, student.id, proposal.id, selected.action, selected.options);
+        if (nextPreview.requiresReplace) {
+          skippedCount++;
+          continue;
+        }
+        onConfirm(student.id, nextPreview, false);
+        const updated = commitCalendarAction(batchData, student.id, nextPreview, false);
+        batchData = { ...batchData, ...updated };
+        confirmedCount++;
+      } catch {
+        skippedCount++;
+      }
+    }
+    if (confirmedCount > 0 && skippedCount === 0) {
+      setBulkStatus(`تم تأكيد ${toArabicDigits(confirmedCount)} اقتراح بنجاح.`);
+    } else if (confirmedCount > 0) {
+      setBulkStatus(`تم تأكيد ${toArabicDigits(confirmedCount)} اقتراح، وتبقّى ${toArabicDigits(skippedCount)} يحتاج مراجعة يدوية.`);
+    } else {
+      setBulkStatus(`تبقّى ${toArabicDigits(skippedCount)} اقتراح يحتاج مراجعة يدوية (مثل استبدال حالة مسجلة أو اختيار تاريخ تعويض).`);
+    }
+  };
   return <div className="fixed inset-0 z-[150] bg-black/45 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose} onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') onClose(); }}>
     <section role="dialog" aria-modal="true" aria-labelledby="calendar-review-title" dir="rtl" className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-gray-50 rounded-3xl shadow-2xl font-arabic overflow-hidden" onClick={event => event.stopPropagation()}>
       <header className="bg-white border-b p-5 flex items-start justify-between gap-3">
         <div><h2 id="calendar-review-title" className="text-xl font-bold flex items-center gap-2"><Calendar size={22} />مراجعة تغييرات الكاليندر</h2><p className="text-sm text-gray-500 mt-1">{entries.length} اقتراح · تعديل الحضور والأيام يتم بعد موافقتك فقط.</p></div>
         <button ref={closeRef} type="button" aria-label="إغلاق مراجعة الكاليندر" onClick={onClose} className="p-1 text-gray-500"><X size={24} /></button>
       </header>
-      <div className="p-4 border-b flex gap-2 bg-white"><input aria-label="بحث في اقتراحات الكاليندر" placeholder="ابحث باسم الطالب…" value={search} onChange={event => setSearch(event.target.value)} className="flex-1 min-w-0 p-2 border rounded-xl" /><button type="button" disabled={loading || disabled} onClick={onRefresh} className="flex items-center gap-1 px-3 text-blue-700 disabled:opacity-40"><RefreshCw size={17} className={loading ? 'animate-spin' : ''} />تحديث</button></div>
+      <div className="p-4 border-b flex items-center gap-2 bg-white">
+        <input aria-label="بحث في اقتراحات الكاليندر" placeholder="ابحث باسم الطالب…" value={search} onChange={event => { setSearch(event.target.value); setBulkStatus(''); }} className="flex-1 min-w-0 p-2 border rounded-xl" />
+        {visible.length > 0 && (
+          <button
+            type="button"
+            disabled={loading || disabled}
+            onClick={handleConfirmAll}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-base whitespace-nowrap transition-colors disabled:opacity-40"
+          >
+            <CheckCheck size={17} />
+            <span>تأكيد الكل</span>
+            <span>({`\u00A0${toArabicDigits(visible.length)}\u00A0`})</span>
+          </button>
+        )}
+        <button type="button" disabled={loading || disabled} onClick={() => { setBulkStatus(''); onRefresh(); }} className="flex items-center gap-1 px-3 py-2 text-blue-700 whitespace-nowrap disabled:opacity-40"><RefreshCw size={17} className={loading ? 'animate-spin' : ''} />تحديث</button>
+      </div>
       <div className="overflow-y-auto p-4 space-y-3">
+        {bulkStatus && <p role="status" className="bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl px-3 py-2 text-sm font-bold">{bulkStatus}</p>}
         {loading && visible.length > 0 && <p role="status" className="bg-blue-50 text-blue-800 border border-blue-100 rounded-xl px-3 py-2 text-xs font-bold">جاري تحديث قراءة الكاليندر…</p>}
         {error && <p role="alert" className="bg-amber-50 text-amber-800 border border-amber-200 rounded-xl p-3 text-sm">{error}</p>}
         {disabled && <p className="text-amber-800 text-sm">انتظر اكتمال المزامنة أو حل تعارض البيانات قبل الموافقة.</p>}
         {!visible.length && <p className="text-center py-12 text-gray-500">{loading ? 'جاري قراءة الكاليندر…' : 'لا توجد اقتراحات تحتاج مراجعة.'}</p>}
-        {visible.map(({ student, proposal }) => <ProposalCard key={`${student.id}:${proposal.id}`} student={student} proposal={proposal} data={data} disabled={disabled} onConfirm={onConfirm} />)}
+        {visible.map(({ student, proposal }) => <ProposalCard key={`${student.id}:${proposal.id}`} student={student} proposal={proposal} data={data} disabled={disabled} onConfirm={onConfirm} onSelectionChange={handleSelectionChange} />)}
       </div>
     </section>
   </div>;
