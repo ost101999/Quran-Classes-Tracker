@@ -10,7 +10,19 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       host: '0.0.0.0',
       watch: {
-        ignored: ['**/dist_electron/**', '**/dist/**', '**/build/**', '**/.git/**', /\.asar([/\\]|$)/],
+        ignored: [
+          '**/dist_electron/**',
+          '**/dist/**',
+          '**/build/**',
+          '**/.git/**',
+          '**/P A C K - U P/**',
+          '**/tests/**',
+          '**/docs/**',
+          '**/recovered_reports/**',
+          '**/build-tools/**',
+          '**/.sentry-native/**',
+          /\.asar([/\\]|$)/,
+        ],
       },
     },
     optimizeDeps: {

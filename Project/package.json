@@ -18,6 +18,16 @@
     "directories": {
       "output": "dist_electron"
     },
+    "files": [
+      "**/*",
+      "!P A C K - U P/**/*",
+      "!tests/**/*",
+      "!docs/**/*",
+      "!recovered_reports/**/*",
+      "!build-tools/**/*",
+      "!.sentry-native/**/*",
+      "!.vscode/**/*"
+    ],
     "asarUnpack": [
       "audio-mushaf/pdf-render-helper.html",
       "node_modules/pdfjs-dist/**"

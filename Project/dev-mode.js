@@ -8,6 +8,7 @@ const { pathToFileURL } = require('url');
 
 const FULL_DEV_ENV = 'QCT_DEV_FULL';
 const INSTALLED_APP_ENV = 'QCT_INSTALLED_APP_PATH';
+const PREFERRED_DEV_PORT = 5179;
 const ENGINE_FILES = [
     'main.js',
     'preload.js',
@@ -145,6 +146,14 @@ function registerDevMode({ app, ipcMain, dialog, getMainWindow }) {
         }
     };
 
+    const isPortAvailable = (port) => new Promise((resolve) => {
+        const server = net.createServer();
+        server.once('error', () => resolve(false));
+        server.listen(port, '127.0.0.1', () => {
+            server.close(() => resolve(true));
+        });
+    });
+
     const freePort = () => new Promise((resolve, reject) => {
         const server = net.createServer();
         server.once('error', reject);
@@ -154,30 +163,67 @@ function registerDevMode({ app, ipcMain, dialog, getMainWindow }) {
         });
     });
 
+    const pickDevPort = async (preferredPort = PREFERRED_DEV_PORT) => {
+        if (preferredPort > 0 && await isPortAvailable(preferredPort)) {
+            return preferredPort;
+        }
+        return freePort();
+    };
+
     const waitForServer = (port, processRef) => new Promise((resolve, reject) => {
         const deadline = Date.now() + 30000;
         let ended = false;
+        let pollTimer = null;
+        let retryScheduled = false;
+
+        const finish = (err) => {
+            if (ended) return;
+            ended = true;
+            if (pollTimer) {
+                clearTimeout(pollTimer);
+                pollTimer = null;
+            }
+            if (err) reject(err);
+            else resolve();
+        };
+
+        const scheduleRetry = (delayMs) => {
+            if (ended || retryScheduled) return;
+            retryScheduled = true;
+            pollTimer = setTimeout(() => {
+                pollTimer = null;
+                retryScheduled = false;
+                poll();
+            }, delayMs);
+        };
+
         const poll = () => {
             if (ended) return;
+            if (stopping) {
+                return finish(new Error('تم إيقاف خادم التطوير.'));
+            }
             if (processRef.exitCode !== null || processRef.signalCode !== null) {
-                ended = true;
-                return reject(new Error('توقف خادم التطوير قبل بدء التشغيل.'));
+                return finish(new Error('توقف خادم التطوير قبل بدء التشغيل.'));
             }
             if (Date.now() > deadline) {
-                ended = true;
-                return reject(new Error('انتهت مهلة تشغيل وضع التطوير.'));
+                return finish(new Error('انتهت مهلة تشغيل وضع التطوير.'));
             }
-            const request = http.get(`http://127.0.0.1:${port}/`, (response) => {
-                response.resume();
-                if (response.statusCode === 200) {
-                    ended = true;
-                    resolve();
-                } else {
-                    setTimeout(poll, 250);
+            const request = http.get(
+                { hostname: '127.0.0.1', port, path: '/', agent: false, headers: { Connection: 'close' } },
+                (response) => {
+                    response.resume();
+                    if (response.statusCode === 200) {
+                        finish();
+                    } else {
+                        scheduleRetry(200);
+                    }
                 }
+            );
+            request.setTimeout(5000, () => {
+                request.destroy();
+                scheduleRetry(200);
             });
-            request.setTimeout(500, () => request.destroy());
-            request.on('error', () => setTimeout(poll, 250));
+            request.on('error', () => scheduleRetry(100));
         };
         poll();
     });
@@ -227,7 +273,7 @@ function registerDevMode({ app, ipcMain, dialog, getMainWindow }) {
         stop();
         stopping = false;
         activeRoot = root;
-        const port = await freePort();
+        const port = await pickDevPort();
         const spawned = spawn(
             process.execPath,
             [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
